@@ -263,6 +263,37 @@ static void usbd_gs_can_purge_to_host_buf(USBD_GS_CAN_HandleTypeDef *hcan)
 	restore_irq(was_irq_enabled);
 }
 
+#if defined(STM32F0)
+// ponytail: recovery targets the STM32F0 single-buffer IN endpoint; other USB IP needs its own abort/completion handling.
+static bool usbd_gs_can_abort_to_host(USBD_HandleTypeDef *pdev,
+									const struct can_channel *channel)
+{
+	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
+	PCD_HandleTypeDef *hpcd = pdev->pData;
+	const bool was_irq_enabled = disable_irq();
+
+	if (hcan->to_host_buf &&
+		gs_host_frame_object_get_channel(hcan, hcan->to_host_buf) == channel) {
+		if (HAL_PCD_EP_Abort(hpcd, GSUSB_ENDPOINT_IN) != HAL_OK) {
+			restore_irq(was_irq_enabled);
+			return false;
+		}
+
+		// Abort sets NAK without resetting the USB data toggle. Discard any
+		// pending completion before releasing the buffer or starting a new transfer.
+		PCD_CLEAR_TX_EP_CTR(hpcd->Instance, GSUSB_ENDPOINT_IN & 0x7f);
+		PCD_EPTypeDef *ep = &hpcd->IN_ep[GSUSB_ENDPOINT_IN & 0x7f];
+		ep->xfer_buff = NULL;
+		ep->xfer_len = 0;
+		ep->xfer_count = 0;
+		usbd_gs_can_purge_to_host_buf(hcan);
+	}
+
+	restore_irq(was_irq_enabled);
+	return true;
+}
+#endif
+
 /*
  * It's unclear from the documentation, but it appears that the USB library is
  * not safely reentrant. It attempts to signal errors via return values if it is
@@ -633,6 +664,11 @@ static uint8_t USBD_GS_CAN_EP0_RxReady(USBD_HandleTypeDef *pdev) {
 
 			if (mode->mode == GS_CAN_MODE_RESET) {
 				can_disable(hcan, channel);
+#if defined(STM32F0)
+				if (!usbd_gs_can_abort_to_host(pdev, channel)) {
+					goto out_fail;
+				}
+#endif
 			} else if (mode->mode == GS_CAN_MODE_START) {
 				if (!can_check_feature_ok(channel, mode->feature))
 					goto out_fail;
@@ -706,11 +742,7 @@ out_fail:
 static uint8_t USBD_GS_CAN_DataIn(USBD_HandleTypeDef *pdev, uint8_t __maybe_unused epnum)
 {
 	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
-
-	bool was_irq_enabled = disable_irq();
-	list_add_tail(&hcan->to_host_buf->list, &hcan->list_frame_pool);
-	hcan->to_host_buf = NULL;
-	restore_irq(was_irq_enabled);
+	usbd_gs_can_purge_to_host_buf(hcan);
 
 	return USBD_OK;
 }

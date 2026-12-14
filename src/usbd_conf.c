@@ -223,6 +223,11 @@ USBD_StatusTypeDef USBD_LL_StallEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
 
 USBD_StatusTypeDef USBD_LL_ClearStallEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
 {
+#if defined(STM32F0)
+	if (ep_addr == GSUSB_ENDPOINT_IN) {
+		return USBD_GS_CAN_ClearInHalt(pdev);
+	}
+#endif
 	HAL_PCD_EP_ClrStall(pdev->pData, ep_addr);
 
 	return USBD_OK;

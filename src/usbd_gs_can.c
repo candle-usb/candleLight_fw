@@ -263,6 +263,33 @@ static void usbd_gs_can_purge_to_host_buf(USBD_GS_CAN_HandleTypeDef *hcan)
 	restore_irq(was_irq_enabled);
 }
 
+#if defined(STM32F0)
+// ponytail: STM32F0 single-buffer bulk IN recovery; other USB IP requires separate endpoint handling.
+USBD_StatusTypeDef USBD_GS_CAN_ClearInHalt(USBD_HandleTypeDef *pdev)
+{
+	PCD_HandleTypeDef *hpcd = pdev->pData;
+	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
+	const bool was_irq_enabled = disable_irq();
+
+	// ClrStall sets NAK and resets DATA0. Reconcile the canceled hardware
+	// transfer with software ownership before another frame can be submitted.
+	if (HAL_PCD_EP_ClrStall(hpcd, GSUSB_ENDPOINT_IN) != HAL_OK) {
+		restore_irq(was_irq_enabled);
+		return USBD_FAIL;
+	}
+	PCD_CLEAR_TX_EP_CTR(hpcd->Instance, GSUSB_ENDPOINT_IN & 0x7f);
+	PCD_EPTypeDef *ep = &hpcd->IN_ep[GSUSB_ENDPOINT_IN & 0x7f];
+	ep->xfer_buff = NULL;
+	ep->xfer_len = 0;
+	ep->xfer_count = 0;
+	// The canceled in-flight CAN frame is discarded; queued frames remain.
+	usbd_gs_can_purge_to_host_buf(hcan);
+
+	restore_irq(was_irq_enabled);
+	return USBD_OK;
+}
+#endif
+
 /*
  * It's unclear from the documentation, but it appears that the USB library is
  * not safely reentrant. It attempts to signal errors via return values if it is
@@ -706,11 +733,7 @@ out_fail:
 static uint8_t USBD_GS_CAN_DataIn(USBD_HandleTypeDef *pdev, uint8_t __maybe_unused epnum)
 {
 	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
-
-	bool was_irq_enabled = disable_irq();
-	list_add_tail(&hcan->to_host_buf->list, &hcan->list_frame_pool);
-	hcan->to_host_buf = NULL;
-	restore_irq(was_irq_enabled);
+	usbd_gs_can_purge_to_host_buf(hcan);
 
 	return USBD_OK;
 }

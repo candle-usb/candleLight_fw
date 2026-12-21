@@ -216,7 +216,9 @@ enum gs_can_mode {
 	/* reset a channel. turns it off */
 	GS_CAN_MODE_RESET = 0,
 	/* starts a channel */
-	GS_CAN_MODE_START
+	GS_CAN_MODE_START,
+	GS_CAN_MODE_BRIDGE_RESET,
+	GS_CAN_MODE_BRIDGE_START,
 };
 
 enum gs_can_state {
